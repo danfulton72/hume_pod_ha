@@ -203,6 +203,9 @@
       "metabolic_age": {
         "name": "Metabolic age"
       },
+      "heart_rate": {
+        "name": "Heart rate"
+      },
       "live_weight": {
         "name": "Live weight"
       },

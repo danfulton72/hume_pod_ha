@@ -10,7 +10,7 @@
  * (latest results) and the recorder's long-term statistics (trends).
  */
 
-const CARD_VERSION = "0.4.1";
+const CARD_VERSION = "0.4.2";
 
 const COLORS = {
   blue: "#3b82f6", amber: "#f59e0b", green: "#22c55e", cyan: "#06b6d4",
@@ -40,10 +40,10 @@ const METRIC_LABELS = {
   skeletal_muscle_mass: "Skeletal muscle", body_cell_mass: "Body cell mass", body_water: "Body water",
   total_body_water: "Total water", extracellular_water: "ECW", intracellular_water: "ICW",
   bone_mineral: "Bone mineral", mineral_mass: "Mineral mass", skeletal_mass: "Skeletal mass",
-  organ_mass: "Organ mass", bmr: "BMR", metabolic_age: "Metabolic age",
+  organ_mass: "Organ mass", bmr: "BMR", metabolic_age: "Metabolic age", heart_rate: "Heart rate",
 };
 const PCT_KEYS = new Set(["body_fat", "subcutaneous_fat", "android_gynoid_ratio", "lean_mass_percentage", "body_water"]);
-const OTHER_UNITS = { bmr: "kcal", metabolic_age: "yrs" };
+const OTHER_UNITS = { bmr: "kcal", metabolic_age: "yrs", heart_rate: "bpm" };
 
 const RANGES = { "1W": 7, "1M": 30, "3M": 90, "6M": 182, "1Y": 365, ALL: null };
 
@@ -57,6 +57,7 @@ const CHARTS = [
   { id: "hydration", title: "Body water", color: COLORS.cyan, series: [["body_water", COLORS.cyan]] },
   { id: "bmi", title: "BMI", color: COLORS.pink, series: [["bmi", COLORS.pink]] },
   { id: "metabolic", title: "Metabolic age", color: COLORS.purple, series: [["metabolic_age", COLORS.purple]] },
+  { id: "heart", title: "Heart rate", color: COLORS.red, series: [["heart_rate", COLORS.red]] },
 ];
 
 const REASONS = {
@@ -227,7 +228,7 @@ class HumePodCard extends HTMLElement {
 
   _decimals(key) {
     if (key === "weight") return this._imperial ? 1 : 2;
-    if (["visceral_fat", "bmr", "metabolic_age"].includes(key)) return 0;
+    if (["visceral_fat", "bmr", "metabolic_age", "heart_rate"].includes(key)) return 0;
     return 1;
   }
 
@@ -532,7 +533,8 @@ class HumePodCard extends HTMLElement {
       ${this._row(person, "visceral_fat", "Visceral fat", "mdi:stomach", COLORS.red)}
       ${this._row(person, "bmr", "BMR", "mdi:fire", COLORS.amber)}
       ${this._row(person, "metabolic_age", "Metabolic age", "mdi:lightning-bolt", COLORS.purple)}
-      ${this._row(person, "bone_mineral", "Bone mineral", "mdi:bone", COLORS.teal)}</div>`;
+      ${this._row(person, "bone_mineral", "Bone mineral", "mdi:bone", COLORS.teal)}
+      ${d.heart_rate !== undefined ? this._row(person, "heart_rate", "Heart rate", "mdi:heart", COLORS.red) : ""}</div>`;
 
     const cat = (title, color, keys) => `<div class="panel accent small" style="--accent:${color}">
       <div class="panel-title caps"><span class="dot" style="background:${color}"></span>${title}</div>

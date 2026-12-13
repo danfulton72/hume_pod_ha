@@ -52,6 +52,9 @@
       "metabolic_age": {
         "default": "mdi:calendar-account"
       },
+      "heart_rate": {
+        "default": "mdi:heart-pulse"
+      },
       "body_cell_mass": {
         "default": "mdi:molecule"
       },

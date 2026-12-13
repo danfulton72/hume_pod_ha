@@ -527,6 +527,45 @@ async def test_first_person_invalid_date_shows_error(hass):
     assert sub.data["birthdate"] == "1974-01-01"
 
 
+HR_FRAME = bytes.fromhex("cf5ac00000000000000055")  # final frame: 90 bpm
+
+
+async def test_heart_rate_recorded(hass, ble):
+    await setup_scale(hass, [("Dan", DAN)])
+    events = []
+    hass.bus.async_listen(EVENT_MEASUREMENT, events.append)
+
+    await step_on(hass, ble, [*weigh_in(93.05), HR_FRAME])
+    assert state(hass, "sensor.dan_heart_rate") == "90"
+    assert events[-1].data["heart_rate"] == 90
+
+    # A weigh-in without a heart rate keeps the last one; the event says none was measured
+    await step_on(hass, ble, weigh_in(93.0))
+    assert state(hass, "sensor.dan_weight") == "93.0"
+    assert state(hass, "sensor.dan_heart_rate") == "90"
+    assert events[-1].data["heart_rate"] is None
+
+
+async def test_heart_rate_ends_session_without_waiting(hass, ble):
+    await setup_scale(hass, [("Dan", DAN)])
+    # The scale stays connected; the heart rate must end the session, not the grace timer
+    with patch("custom_components.hume_pod.scale.POST_IMPEDANCE_GRACE", 30):
+        async with asyncio.timeout(5):
+            await step_on(hass, ble, [*weigh_in(93.05), HR_FRAME], disconnect_after=False)
+    assert state(hass, "sensor.dan_heart_rate") == "90"
+
+
+async def test_unassigned_weigh_in_keeps_heart_rate(hass, ble):
+    await setup_scale(hass, [("Dan", DAN), ("Sam", SAM)])
+    await step_on(hass, ble, [*weigh_in(150.0), HR_FRAME])  # nobody within tolerance
+    assert state(hass, "sensor.body_pod_unassigned_weigh_in") != "unknown"
+    scale = hass.config_entries.async_entries(DOMAIN)[0].runtime_data
+    dan_id = next(s for s, sub in scale.person_subentries.items() if sub.title == "Dan")
+    scale.async_assign_pending(dan_id)
+    await hass.async_block_till_done()
+    assert state(hass, "sensor.dan_heart_rate") == "90"
+
+
 # ---- connection diagnostics -------------------------------------------------
 
 

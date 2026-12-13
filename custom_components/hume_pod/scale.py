@@ -62,6 +62,7 @@ from .protocol import (
     CHAR_WRITE_UUID,
     MIN_WEIGHT_KG,
     SEGMENTS,
+    HeartRatePacket,
     MeasurementSession,
     WeightPacket,
     build_user_command,
@@ -144,6 +145,7 @@ class PendingWeighIn:
     measured_at: datetime
     reason: str
     distances: dict[str, float]
+    heart_rate: int | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -153,6 +155,7 @@ class PendingWeighIn:
             "measured_at": _iso(self.measured_at),
             "reason": self.reason,
             "distances": self.distances,
+            "heart_rate": self.heart_rate,
         }
 
     @classmethod
@@ -165,6 +168,7 @@ class PendingWeighIn:
             measured_at=measured_at,
             reason=raw.get("reason", ""),
             distances=dict(raw.get("distances", {})),
+            heart_rate=raw.get("heart_rate"),
         )
 
 
@@ -389,6 +393,7 @@ class HumePodScale:
         )
         disconnected = asyncio.Event()
         impedance_done = asyncio.Event()
+        heart_rate_done = asyncio.Event()
         first_packet = asyncio.Event()
         session = MeasurementSession()
 
@@ -452,6 +457,10 @@ class HumePodScale:
                 self.hass.loop.call_soon_threadsafe(self._notify)
             if session.has_impedance:
                 self.hass.loop.call_soon_threadsafe(impedance_done.set)
+            if isinstance(pkt, HeartRatePacket):
+                _LOGGER.debug("%s heart rate %s bpm", self.address, pkt.bpm)
+                if session.heart_rate is not None:
+                    self.hass.loop.call_soon_threadsafe(heart_rate_done.set)
 
         info_task: asyncio.Task[None] | None = None
         try:
@@ -481,8 +490,10 @@ class HumePodScale:
 
             await _wait_first((impedance_done, disconnected), SESSION_TIMEOUT)
             if impedance_done.is_set() and not disconnected.is_set():
-                # Let the trailing DF/CF packets arrive before hanging up.
-                await _wait_first((disconnected,), POST_IMPEDANCE_GRACE)
+                # Stay connected for the trailing DF packets and the final frame,
+                # which carries the heart rate a few seconds later (while the hand
+                # bar is still held). Hang up as soon as the heart rate arrives.
+                await _wait_first((disconnected, heart_rate_done), POST_IMPEDANCE_GRACE)
         finally:
             if info_task is not None and not info_task.done():
                 info_task.cancel()
@@ -491,7 +502,7 @@ class HumePodScale:
 
         _LOGGER.debug(
             "%s session ended (%s) after %.0fs: %d packets, weight %s kg (locked: %s), "
-            "impedance: %s",
+            "impedance: %s, heart rate: %s",
             self.address,
             "scale disconnected" if disconnected.is_set() else "timeout",
             time.monotonic() - started,
@@ -499,6 +510,7 @@ class HumePodScale:
             session.weight_kg,
             session.stable_weight_kg is not None,
             "yes" if session.has_impedance else "no",
+            session.heart_rate,
         )
 
         if (weight := session.weight_kg) is None:
@@ -517,7 +529,11 @@ class HumePodScale:
             )
         self.last_error = None
         self.handle_weigh_in(
-            weight, session.impedance.get(0), session.impedance.get(1), dt_util.utcnow()
+            weight,
+            session.impedance.get(0),
+            session.impedance.get(1),
+            dt_util.utcnow(),
+            heart_rate=session.heart_rate,
         )
         return True
 
@@ -585,7 +601,12 @@ class HumePodScale:
 
     @callback
     def handle_weigh_in(
-        self, weight: float, low: Impedance | None, high: Impedance | None, measured_at: datetime
+        self,
+        weight: float,
+        low: Impedance | None,
+        high: Impedance | None,
+        measured_at: datetime,
+        heart_rate: int | None = None,
     ) -> MatchResult:
         """Work out who this was and record it, or park it as unassigned."""
         self.last_weigh_in = measured_at
@@ -623,14 +644,27 @@ class HumePodScale:
 
         if result.person_id is not None:
             self._record(
-                result.person_id, weight, low, high, measured_at, result.reason, result.distances
+                result.person_id,
+                weight,
+                low,
+                high,
+                measured_at,
+                result.reason,
+                result.distances,
+                heart_rate,
             )
         else:
             self.pending = PendingWeighIn(
-                weight, low, high, measured_at, result.reason, result.distances
+                weight, low, high, measured_at, result.reason, result.distances, heart_rate
             )
             self._fire_event(
-                None, weight, low is not None, result.reason, result.distances, measured_at
+                None,
+                weight,
+                low is not None,
+                result.reason,
+                result.distances,
+                measured_at,
+                heart_rate,
             )
         self._save()
         self._notify()
@@ -645,10 +679,14 @@ class HumePodScale:
         measured_at: datetime,
         reason: str,
         distances: dict[str, float],
+        heart_rate: int | None = None,
     ) -> None:
         sub = self.person_subentries[person_id]
         state = self.people.setdefault(person_id, PersonState())
         state.measured_at = measured_at
+        # Like body composition, the heart rate keeps its last value when a
+        # weigh-in doesn't measure one (hand bar not held long enough).
+        last_heart_rate = state.data.get("heart_rate")
         if low and high:
             state.data = dict(self._composition(sub.data, low, high, weight, measured_at))
             state.impedance = {
@@ -664,7 +702,11 @@ class HumePodScale:
                 "weight": round(weight, 2),
                 "bmi": compute_bmi(weight, float(sub.data[CONF_HEIGHT])),
             }
-        self._fire_event(person_id, weight, low is not None, reason, distances, measured_at)
+        if heart_rate is not None or last_heart_rate is not None:
+            state.data["heart_rate"] = heart_rate if heart_rate is not None else last_heart_rate
+        self._fire_event(
+            person_id, weight, low is not None, reason, distances, measured_at, heart_rate
+        )
 
     def _fire_event(
         self,
@@ -674,6 +716,7 @@ class HumePodScale:
         reason: str,
         distances: dict[str, float],
         measured_at: datetime,
+        heart_rate: int | None = None,
     ) -> None:
         subs = self.person_subentries
         payload: dict[str, Any] = {
@@ -691,6 +734,8 @@ class HumePodScale:
             payload.update(state.data if composition else {"bmi": state.data.get("bmi")})
             if composition:
                 payload.update(state.impedance)
+        # This weigh-in's own reading (None if not measured), not the kept value
+        payload["heart_rate"] = heart_rate
         self.hass.bus.async_fire(EVENT_MEASUREMENT, payload)
 
     @callback
@@ -704,7 +749,9 @@ class HumePodScale:
                 translation_domain=DOMAIN, translation_key="person_not_on_scale"
             )
         p, self.pending = self.pending, None
-        self._record(person_id, p.weight, p.low, p.high, p.measured_at, REASON_MANUAL, {})
+        self._record(
+            person_id, p.weight, p.low, p.high, p.measured_at, REASON_MANUAL, {}, p.heart_rate
+        )
         self._save()
         self._notify()
 

@@ -99,6 +99,7 @@ METRICS: tuple[SensorEntityDescription, ...] = (
     _mass("organ_mass", enabled=False),
     _plain("bmr", "kcal/d", 0),
     _plain("metabolic_age", UnitOfTime.YEARS, 0),
+    _plain("heart_rate", "bpm", 0),
     *(
         d
         for seg in SEGMENTS

@@ -11,7 +11,7 @@ Protocol and body-composition maths are based on [Blue2Scale](https://github.com
 
 1. The Body Pod sleeps until you tap or step on it, then advertises over BLE for ~30 seconds.
 2. Home Assistant sees the advertisement, connects, and starts a measurement.
-3. The scale streams weight packets until the weight locks. **Stay on, barefoot, and hold the retractable hand bar with your arms out** until the scale finishes: it then measures segmental impedance (arms, trunk, legs) at ~50 kHz and ~250 kHz. Without the hand bar only weight is recorded. The Status sensor and the dashboard card show *Analysing body composition* during this stage; step off once it finishes.
+3. The scale streams weight packets until the weight locks. **Stay on, barefoot, and hold the retractable hand bar with your arms out** until the scale finishes: it then measures segmental impedance (arms, trunk, legs) at ~50 kHz and ~250 kHz. Without the hand bar only weight is recorded. The Status sensor and the dashboard card show *Analysing body composition* during this stage. Keep holding until the scale shows your heart rate (a few seconds after the body composition), then step off.
 4. The integration works out who it was (see below), computes 39 body-composition metrics with that person's profile, and updates their sensors.
 
 Weigh-ins with socks on (or stepping off early) still record **weight** and **BMI**; body-composition sensors keep their previous values.
@@ -135,14 +135,14 @@ The card shows every metric, even sensors that are disabled by default. Only *tr
 
 **One device per person**, linked to the scale:
 
-- Enabled by default: weight, BMI, body fat %, fat mass, visceral fat, lean mass, skeletal muscle mass, body water %, bone mineral, BMR, metabolic age and last measured.
+- Enabled by default: weight, BMI, body fat %, fat mass, visceral fat, lean mass, skeletal muscle mass, body water %, bone mineral, BMR, metabolic age, heart rate and last measured.
 - Disabled by default: subcutaneous fat, android/gynoid fat and ratio, body cell mass, total/extra/intracellular water, mineral, skeletal and organ mass, segmental muscle and fat for each arm, leg and trunk, and the 10 raw impedance readings (diagnostic).
 
 Each person's latest results are stored and survive restarts. Metric sensors use `state_class: measurement` for long-term statistics, and weights follow your HA unit system.
 
 ### Event
 
-Every weigh-in fires `hume_pod_measurement`, including the matched `person` (or `null` if unassigned), `match_reason` (`matched`, `only_new_person`, `no_match`, `ambiguous`, `manual`), `match_distances`, all metric values and raw impedances.
+Every weigh-in fires `hume_pod_measurement`, including the matched `person` (or `null` if unassigned), `heart_rate` (bpm, or `null` if this weigh-in didn't measure one), `match_reason` (`matched`, `only_new_person`, `no_match`, `ambiguous`, `manual`), `match_distances`, all metric values and raw impedances.
 
 ## Limitations
 

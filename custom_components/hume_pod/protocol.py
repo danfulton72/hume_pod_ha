@@ -21,6 +21,13 @@ HEADER_EXTENDED = 0xDF
 
 MIN_WEIGHT_KG = 5.0
 
+# Byte 9 of a weight frame is the measurement stage on the Body Pod 2 (Lefu's
+# "Ice"/V4 protocol): 01 weighing, 08 measuring impedance, 05 locked, 00 complete.
+STAGE_COMPLETE = 0x00
+HEART_RATE_FLAGS = 0xC0
+MIN_HEART_RATE = 30
+MAX_HEART_RATE = 230
+
 SEGMENTS = ("right_arm", "left_arm", "trunk", "right_leg", "left_leg")
 
 ACTIVITY_SEDENTARY = 0
@@ -108,7 +115,18 @@ class ExtendedPacket:
     raw: bytes
 
 
-Packet = WeightPacket | ImpedancePacket | ExtendedPacket
+@dataclass(frozen=True)
+class HeartRatePacket:
+    """The weigh-in's final frame, sent a few seconds after the impedance while
+    the hand bar is held: stage 00 (complete) with the top two bits of byte 2
+    set, and the heart rate in bpm in byte 1. ``cf5ac00000000000000055`` is
+    90 bpm (verified on a Body Pod 2 whose screen showed 90 bpm).
+    """
+
+    bpm: int
+
+
+Packet = WeightPacket | ImpedancePacket | ExtendedPacket | HeartRatePacket
 
 
 def decode_packet(data: bytes | bytearray) -> Packet | None:
@@ -124,6 +142,14 @@ def decode_packet(data: bytes | bytearray) -> Packet | None:
     if not data:
         return None
     header = data[0]
+
+    if (
+        header == HEADER_WEIGHT
+        and len(data) == 11
+        and data[9] == STAGE_COMPLETE
+        and data[2] & HEART_RATE_FLAGS == HEART_RATE_FLAGS
+    ):
+        return HeartRatePacket(bpm=data[1])
 
     if header == HEADER_WEIGHT and len(data) >= 5:
         locked_flag = bool(data[2] & 0x80)
@@ -148,6 +174,7 @@ class MeasurementSession:
     stable_weight_kg: float | None = None
     impedance: dict[int, tuple[float, ...]] = field(default_factory=dict)
     extended: dict[tuple[int, int], bytes] = field(default_factory=dict)
+    heart_rate: int | None = None
     _last_raw: bytes | None = None
 
     def feed(self, data: bytes | bytearray) -> Packet | None:
@@ -166,6 +193,8 @@ class MeasurementSession:
             self.impedance[pkt.index] = pkt.ohms
         elif isinstance(pkt, ExtendedPacket):
             self.extended[pkt.index] = pkt.raw
+        elif isinstance(pkt, HeartRatePacket) and MIN_HEART_RATE <= pkt.bpm <= MAX_HEART_RATE:
+            self.heart_rate = pkt.bpm
         return pkt
 
     @property

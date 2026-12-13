@@ -29,7 +29,7 @@ ACTIVITY_LEVELS = ["sedentary", "moderate", "active"]
 
 # Seconds
 SESSION_TIMEOUT = 120
-POST_IMPEDANCE_GRACE = 5
+POST_IMPEDANCE_GRACE = 15  # the heart rate arrives ~6 s after the impedance
 NO_DATA_TIMEOUT = 60  # connected but silent -> give up and say so
 WARNING_INTERVAL = 600  # don't repeat the same kind of warning more than every 10 min
 COOLDOWN_AFTER_SESSION = 45

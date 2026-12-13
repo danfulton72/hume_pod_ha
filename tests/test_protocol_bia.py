@@ -108,3 +108,40 @@ def test_body_pod2_lock_flag():
     for h in ("cf0000ab1800000001017c", "cf0000ce18000000010119", "cf0000ce18000000010018"):
         session.feed(bytes.fromhex(h))
     assert session.stable_weight_kg == 63.5 and session.weight_kg == 63.5
+
+
+# Tail of a real Body Pod 2 weigh-in: locked weight (stage 05), impedance, then
+# the final frame with the heart rate. The scale's screen showed 90 bpm.
+POD2_TAIL = (
+    "cf00003b240000000101d0",
+    "cf00803b24000000010554",
+    "be00870b3e0c18013e0b980bbf",
+    "be01160aa60afb00e609240a35",
+    "df02000051b53d70cac82e309b8ea660bb",
+    "cf5ac00000000000000055",
+)
+
+
+def test_heart_rate_frame():
+    assert protocol.decode_packet(bytes.fromhex(POD2_TAIL[-1])) == protocol.HeartRatePacket(90)
+    assert protocol.decode_packet(bytes.fromhex(POD2_TAIL[1])) == protocol.WeightPacket(92.75, True)
+    # Stage 00 without the heart-rate bits is still an ordinary locked weight frame
+    assert protocol.decode_packet(bytes.fromhex("cf0000ce18000000010018")) == (
+        protocol.WeightPacket(63.5, True)
+    )
+
+
+def test_session_records_heart_rate_and_keeps_weight():
+    s = protocol.MeasurementSession()
+    for hx in POD2_TAIL:
+        s.feed(bytes.fromhex(hx))
+    assert s.weight_kg == 92.75
+    assert s.has_impedance
+    assert s.heart_rate == 90
+
+
+def test_implausible_heart_rate_ignored():
+    s = protocol.MeasurementSession()
+    s.feed(bytes.fromhex("cf00c00000000000000000"))
+    s.feed(bytes.fromhex("cffac00000000000000000"))
+    assert s.heart_rate is None

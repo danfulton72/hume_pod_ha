@@ -26,7 +26,7 @@
           "name": "Used for this person's device and entity names.",
           "sex": "Used by the body-composition equations.",
           "birthdate": "Type it in (you can type the year directly), or use the picker. Age is recalculated at every weigh-in.",
-          "height": "In centimetres.",
+          "height": "In centimetres, or inches when Home Assistant uses US customary units.",
           "activity": "Sent to the scale with the profile.",
           "expected_weight": "Optional. Helps recognise this person's first weigh-in when several people share the scale."
         }
@@ -63,7 +63,7 @@
             "name": "Used for this person's device and entity names.",
             "sex": "Used by the body-composition equations.",
             "birthdate": "Type it in (you can type the year directly), or use the picker. Age is recalculated at every weigh-in.",
-            "height": "In centimetres.",
+            "height": "In centimetres, or inches when Home Assistant uses US customary units.",
             "activity": "Sent to the scale with the profile.",
             "expected_weight": "Optional. Helps recognise this person's first weigh-in when several people share the scale."
           }
@@ -82,7 +82,7 @@
             "name": "Used for this person's device and entity names.",
             "sex": "Used by the body-composition equations.",
             "birthdate": "Type it in (you can type the year directly), or use the picker. Age is recalculated at every weigh-in.",
-            "height": "In centimetres.",
+            "height": "In centimetres, or inches when Home Assistant uses US customary units.",
             "activity": "Sent to the scale with the profile.",
             "expected_weight": "Optional. Helps recognise this person's first weigh-in when several people share the scale."
           }
@@ -108,7 +108,7 @@
           "fat_tolerance": "Body fat tolerance"
         },
         "data_description": {
-          "weight_tolerance": "How far a weigh-in may be from a person's last weight and still count as them.",
+          "weight_tolerance": "How far a weigh-in may be from a person's last weight and still count as them. In kilograms, or pounds with US customary units.",
           "fat_tolerance": "Typical body-fat change, in percentage points, between weigh-ins. Used to tell apart people of similar weight."
         }
       }

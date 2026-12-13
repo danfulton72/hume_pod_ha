@@ -24,9 +24,10 @@ from homeassistant.config_entries import (
     SubentryFlowResult,
 )
 from homeassistant.const import CONF_ADDRESS, CONF_NAME
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import selector
 from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 import voluptuous as vol
 
 from .const import (
@@ -56,40 +57,98 @@ def _display_name(info: BluetoothServiceInfoBleak) -> str:
     return "Body Pod" if is_placeholder_name(info.name, info.address) else info.name
 
 
-PERSON_SCHEMA = vol.Schema(
-    {
-        vol.Required(CONF_NAME): selector.TextSelector(),
-        vol.Required(CONF_SEX): selector.SelectSelector(
-            selector.SelectSelectorConfig(options=[SEX_MALE, SEX_FEMALE], translation_key=CONF_SEX)
-        ),
-        # A typed date field: the browser's own date input lets you type the
-        # year (or pick it on a phone) instead of paging back month by month.
-        vol.Required(CONF_BIRTHDATE): selector.TextSelector(
-            selector.TextSelectorConfig(type=selector.TextSelectorType.DATE)
-        ),
-        vol.Required(CONF_HEIGHT): selector.NumberSelector(
-            selector.NumberSelectorConfig(
-                min=100,
-                max=250,
-                step=1,
-                unit_of_measurement="cm",
-                mode=selector.NumberSelectorMode.BOX,
-            )
-        ),
-        vol.Required(CONF_ACTIVITY, default="moderate"): selector.SelectSelector(
-            selector.SelectSelectorConfig(options=ACTIVITY_LEVELS, translation_key=CONF_ACTIVITY)
-        ),
-        vol.Optional(CONF_EXPECTED_WEIGHT): selector.NumberSelector(
-            selector.NumberSelectorConfig(
-                min=10,
-                max=300,
-                step=0.1,
-                unit_of_measurement="kg",
-                mode=selector.NumberSelectorMode.BOX,
-            )
-        ),
-    }
-)
+# Profiles and options are always stored in centimetres and kilograms. With
+# Home Assistant set to US customary units the forms ask for inches and pounds
+# instead and convert on the way in and out, so stored data, the scale command
+# and the maths are the same whichever unit system is in use.
+CM_PER_INCH = 2.54
+KG_PER_LB = 0.45359237
+
+
+def uses_imperial(hass: HomeAssistant) -> bool:
+    """True when the forms should ask for inches and pounds."""
+    return hass.config.units is US_CUSTOMARY_SYSTEM
+
+
+def _number(minimum: float, maximum: float, step: float, unit: str) -> selector.NumberSelector:
+    return selector.NumberSelector(
+        selector.NumberSelectorConfig(
+            min=minimum,
+            max=maximum,
+            step=step,
+            unit_of_measurement=unit,
+            mode=selector.NumberSelectorMode.BOX,
+        )
+    )
+
+
+def person_schema(imperial: bool = False) -> vol.Schema:
+    """The person form, with height and weight in the unit system's units."""
+    if imperial:
+        # Same ranges as the metric fields (100-250 cm, 10-300 kg). Steps of
+        # 0.1 so a converted value such as 70.1 in shows without a step error.
+        height = _number(40, 98, 0.1, "in")
+        weight = _number(22, 660, 0.1, "lb")
+    else:
+        height = _number(100, 250, 1, "cm")
+        weight = _number(10, 300, 0.1, "kg")
+    return vol.Schema(
+        {
+            vol.Required(CONF_NAME): selector.TextSelector(),
+            vol.Required(CONF_SEX): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=[SEX_MALE, SEX_FEMALE], translation_key=CONF_SEX
+                )
+            ),
+            # A typed date field: the browser's own date input lets you type the
+            # year (or pick it on a phone) instead of paging back month by month.
+            vol.Required(CONF_BIRTHDATE): selector.TextSelector(
+                selector.TextSelectorConfig(type=selector.TextSelectorType.DATE)
+            ),
+            vol.Required(CONF_HEIGHT): height,
+            vol.Required(CONF_ACTIVITY, default="moderate"): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=ACTIVITY_LEVELS, translation_key=CONF_ACTIVITY
+                )
+            ),
+            vol.Optional(CONF_EXPECTED_WEIGHT): weight,
+        }
+    )
+
+
+PERSON_SCHEMA = person_schema()
+
+
+def lb_to_kg(value: float) -> float:
+    return round(value * KG_PER_LB, 1)
+
+
+def kg_to_lb(value: float) -> float:
+    return round(value / KG_PER_LB, 1)
+
+
+def _profile_to_metric(data: dict[str, Any], imperial: bool) -> dict[str, Any]:
+    """Convert a submitted form's inches and pounds to centimetres and kilograms."""
+    if not imperial:
+        return data
+    data = dict(data)
+    if data.get(CONF_HEIGHT) is not None:
+        data[CONF_HEIGHT] = round(data[CONF_HEIGHT] * CM_PER_INCH, 1)
+    if data.get(CONF_EXPECTED_WEIGHT) is not None:
+        data[CONF_EXPECTED_WEIGHT] = lb_to_kg(data[CONF_EXPECTED_WEIGHT])
+    return data
+
+
+def _profile_for_form(data: dict[str, Any], imperial: bool) -> dict[str, Any]:
+    """Convert a stored profile to the units the form shows."""
+    if not imperial:
+        return dict(data)
+    data = dict(data)
+    if data.get(CONF_HEIGHT) is not None:
+        data[CONF_HEIGHT] = round(data[CONF_HEIGHT] / CM_PER_INCH, 1)
+    if data.get(CONF_EXPECTED_WEIGHT) is not None:
+        data[CONF_EXPECTED_WEIGHT] = kg_to_lb(data[CONF_EXPECTED_WEIGHT])
+    return data
 
 
 _DMY = re.compile(r"^\s*(\d{1,2})[/.\-\s](\d{1,2})[/.\-\s](\d{4})\s*$")
@@ -119,9 +178,12 @@ def parse_birthdate(value: Any, today: date | None = None) -> str | None:
     return parsed.isoformat()
 
 
-def _split_person(user_input: dict[str, Any], errors: dict[str, str]) -> tuple[str, dict[str, Any]]:
-    """Separate the name from the profile and normalise/validate the birthdate."""
-    data = dict(user_input)
+def _split_person(
+    user_input: dict[str, Any], errors: dict[str, str], imperial: bool = False
+) -> tuple[str, dict[str, Any]]:
+    """Separate the name from the profile, normalise/validate the birthdate and
+    store height and weight in metric."""
+    data = _profile_to_metric(dict(user_input), imperial)
     name = data.pop(CONF_NAME).strip()
     if (birthdate := parse_birthdate(data.get(CONF_BIRTHDATE))) is None:
         errors[CONF_BIRTHDATE] = "invalid_birthdate"
@@ -207,8 +269,9 @@ class HumePodConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_person(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """First person; more can be added afterwards from the integration page."""
         errors: dict[str, str] = {}
+        imperial = uses_imperial(self.hass)
         if user_input is not None:
-            name, data = _split_person(user_input, errors)
+            name, data = _split_person(user_input, errors, imperial)
         if user_input is not None and not errors:
             return self.async_create_entry(
                 title="Body Pod",
@@ -228,7 +291,9 @@ class HumePodConfigFlow(ConfigFlow, domain=DOMAIN):
             )
         return self.async_show_form(
             step_id="person",
-            data_schema=self.add_suggested_values_to_schema(PERSON_SCHEMA, user_input or {}),
+            data_schema=self.add_suggested_values_to_schema(
+                person_schema(imperial), user_input or {}
+            ),
             errors=errors,
         )
 
@@ -247,15 +312,18 @@ class PersonSubentryFlow(ConfigSubentryFlow):
         if self._get_entry().state is not ConfigEntryState.LOADED:
             return self.async_abort(reason="entry_not_loaded")
         errors: dict[str, str] = {}
+        imperial = uses_imperial(self.hass)
         if user_input is not None:
-            name, data = _split_person(user_input, errors)
+            name, data = _split_person(user_input, errors, imperial)
             if self._name_taken(name):
                 errors[CONF_NAME] = "name_taken"
             if not errors:
                 return self.async_create_entry(title=name, data=data)
         return self.async_show_form(
             step_id="user",
-            data_schema=self.add_suggested_values_to_schema(PERSON_SCHEMA, user_input or {}),
+            data_schema=self.add_suggested_values_to_schema(
+                person_schema(imperial), user_input or {}
+            ),
             errors=errors,
         )
 
@@ -264,18 +332,22 @@ class PersonSubentryFlow(ConfigSubentryFlow):
     ) -> SubentryFlowResult:
         subentry = self._get_reconfigure_subentry()
         errors: dict[str, str] = {}
+        imperial = uses_imperial(self.hass)
         if user_input is not None:
-            name, data = _split_person(user_input, errors)
+            name, data = _split_person(user_input, errors, imperial)
             if self._name_taken(name, exclude=subentry.subentry_id):
                 errors[CONF_NAME] = "name_taken"
             if not errors:
                 return self.async_update_and_abort(
                     self._get_entry(), subentry, title=name, data=data
                 )
-        current = user_input or {CONF_NAME: subentry.title, **subentry.data}
+        current = user_input or {
+            CONF_NAME: subentry.title,
+            **_profile_for_form(subentry.data, imperial),
+        }
         return self.async_show_form(
             step_id="reconfigure",
-            data_schema=self.add_suggested_values_to_schema(PERSON_SCHEMA, current),
+            data_schema=self.add_suggested_values_to_schema(person_schema(imperial), current),
             errors=errors,
         )
 
@@ -284,28 +356,19 @@ class HumePodOptionsFlow(OptionsFlow):
     """Tune how strictly weigh-ins are matched to people."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        imperial = uses_imperial(self.hass)
         if user_input is not None:
-            return self.async_create_entry(data=user_input)
+            data = dict(user_input)
+            if imperial:
+                data[CONF_WEIGHT_TOLERANCE] = lb_to_kg(data[CONF_WEIGHT_TOLERANCE])
+            return self.async_create_entry(data=data)
         schema = vol.Schema(
             {
-                vol.Required(CONF_WEIGHT_TOLERANCE): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0.5,
-                        max=15,
-                        step=0.5,
-                        unit_of_measurement="kg",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
+                # 0.5-15 kg; the tolerance is stored in kg either way
+                vol.Required(CONF_WEIGHT_TOLERANCE): (
+                    _number(1, 33, 0.1, "lb") if imperial else _number(0.5, 15, 0.5, "kg")
                 ),
-                vol.Required(CONF_FAT_TOLERANCE): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0.5,
-                        max=20,
-                        step=0.5,
-                        unit_of_measurement="%",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
+                vol.Required(CONF_FAT_TOLERANCE): _number(0.5, 20, 0.5, "%"),
             }
         )
         defaults = {
@@ -313,6 +376,8 @@ class HumePodOptionsFlow(OptionsFlow):
             CONF_FAT_TOLERANCE: DEFAULT_FAT_TOLERANCE,
             **self.config_entry.options,
         }
+        if imperial:
+            defaults[CONF_WEIGHT_TOLERANCE] = kg_to_lb(defaults[CONF_WEIGHT_TOLERANCE])
         return self.async_show_form(
             step_id="init", data_schema=self.add_suggested_values_to_schema(schema, defaults)
         )

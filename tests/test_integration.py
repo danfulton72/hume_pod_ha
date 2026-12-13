@@ -9,6 +9,7 @@ from homeassistant.const import CONF_ADDRESS, CONF_NAME
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.components.diagnostics import (
@@ -371,6 +372,96 @@ async def test_options_flow(hass, ble):
     )
     assert r["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options == {"weight_tolerance": 5.0, "fat_tolerance": 3.0}
+
+
+def _form_field(result, name):
+    """Return (suggested value, unit) for one field of a form result."""
+    for key, sel in result["data_schema"].schema.items():
+        if key == name:
+            suggested = (key.description or {}).get("suggested_value")
+            return suggested, sel.config.get("unit_of_measurement")
+    raise KeyError(name)
+
+
+async def test_first_person_in_inches_and_pounds(hass):
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    info = MagicMock(
+        address=ADDR, rssi=-60, service_uuids=[], manufacturer_data={}, service_data={}
+    )
+    info.name = "Body Pod 2"
+    with patch("custom_components.hume_pod.async_setup_entry", return_value=True):
+        r = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_BLUETOOTH}, data=info
+        )
+        r = await hass.config_entries.flow.async_configure(r["flow_id"], {})
+        assert r["step_id"] == "person"
+        assert _form_field(r, "height")[1] == "in"
+        assert _form_field(r, "expected_weight")[1] == "lb"
+        r = await hass.config_entries.flow.async_configure(
+            r["flow_id"], {CONF_NAME: "Dan", **DAN, "height": 68.1, "expected_weight": 205}
+        )
+    assert r["type"] is FlowResultType.CREATE_ENTRY
+    (sub,) = r["result"].subentries.values()
+    # Stored in centimetres and kilograms, as with metric input
+    assert sub.data["height"] == 173.0
+    assert sub.data["expected_weight"] == 93.0
+
+
+async def test_add_and_edit_person_in_inches_and_pounds(hass, ble):
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    entry = await setup_scale(hass, [("Dan", DAN)])
+
+    r = await hass.config_entries.subentries.async_init(
+        (entry.entry_id, SUBENTRY_PERSON), context={"source": config_entries.SOURCE_USER}
+    )
+    assert _form_field(r, "height")[1] == "in"
+    r = await hass.config_entries.subentries.async_configure(
+        r["flow_id"], {CONF_NAME: "Sam", **SAM, "height": 65, "expected_weight": 136.7}
+    )
+    assert r["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    sam_id = next(s for s, sub in entry.subentries.items() if sub.title == "Sam")
+    assert entry.subentries[sam_id].data["height"] == 165.1
+    assert entry.subentries[sam_id].data["expected_weight"] == 62.0
+
+    # Editing shows the stored metric profile in inches and pounds again
+    r = await hass.config_entries.subentries.async_init(
+        (entry.entry_id, SUBENTRY_PERSON),
+        context={"source": config_entries.SOURCE_RECONFIGURE, "subentry_id": sam_id},
+    )
+    assert _form_field(r, "height") == (65.0, "in")
+    assert _form_field(r, "expected_weight") == (136.7, "lb")
+    r = await hass.config_entries.subentries.async_configure(
+        r["flow_id"], {CONF_NAME: "Sam", **SAM, "height": 66, "expected_weight": 136.7}
+    )
+    assert r["reason"] == "reconfigure_successful"
+    assert entry.subentries[sam_id].data["height"] == 167.6
+    assert entry.subentries[sam_id].data["expected_weight"] == 62.0
+
+
+async def test_options_flow_in_pounds(hass, ble):
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    entry = await setup_scale(hass, [("Dan", DAN)])
+    r = await hass.config_entries.options.async_init(entry.entry_id)
+    assert _form_field(r, "weight_tolerance") == (6.6, "lb")
+    r = await hass.config_entries.options.async_configure(
+        r["flow_id"], {"weight_tolerance": 11.0, "fat_tolerance": 3.0}
+    )
+    assert r["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options == {"weight_tolerance": 5.0, "fat_tolerance": 3.0}
+
+
+async def test_metric_forms_unchanged(hass, ble):
+    entry = await setup_scale(hass, [("Dan", DAN)])
+    dan_id = next(iter(entry.subentries))
+    r = await hass.config_entries.subentries.async_init(
+        (entry.entry_id, SUBENTRY_PERSON),
+        context={"source": config_entries.SOURCE_RECONFIGURE, "subentry_id": dan_id},
+    )
+    assert _form_field(r, "height") == (173, "cm")
+    assert _form_field(r, "expected_weight") == (93.0, "kg")
+    r = await hass.config_entries.options.async_init(entry.entry_id)
+    assert _form_field(r, "weight_tolerance") == (3.0, "kg")
 
 
 # ---- weigh-ins ----------------------------------------------------------------

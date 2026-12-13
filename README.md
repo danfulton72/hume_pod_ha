@@ -32,11 +32,13 @@ To add more people, open the integration and choose **Add person**. To change so
 
 Giving each person an **approximate weight** when you add them lets the very first weigh-ins be matched straight away.
 
+Heights and weights in these forms follow your Home Assistant unit system: centimetres and kilograms, or inches and pounds when HA uses US customary units. They are stored in metric either way, so changing the unit system later doesn't affect existing people.
+
 ## Who stepped on? Automatic matching
 
 For every weigh-in the integration compares the reading with each person's previous weigh-in:
 
-- **Weight**: a person is only considered if the reading is within the *weight tolerance* (default 3 kg) of their last weight.
+- **Weight**: a person is only considered if the reading is within the *weight tolerance* (default 3 kg, about 6.6 lb) of their last weight.
 - **Body fat**: when the reading includes impedance, body fat is calculated with *each candidate's own profile* and compared with their last body fat, scaled by the *body fat tolerance* (default 4 percentage points). This separates people of similar weight.
 - The closest person wins. If two people are too close to call, or nobody is within tolerance (a guest, or a big change after a holiday), the reading is kept as an **unassigned weigh-in** instead of polluting anyone's history.
 - An **approximate weight** entered at setup is treated as a rough guess: it gets three times the weight tolerance until that person's first real weigh-in.
